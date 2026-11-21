@@ -82,6 +82,7 @@ export function emptyProfile(label = '新しいプロフィール'): Profile {
     desiredLocations: ['', '', ''],
     desiredJob: '',
     personalRequest: '',
+    discoverySource: '',
     currentCompany: '',
     currentJobType: '',
     employmentType: '',

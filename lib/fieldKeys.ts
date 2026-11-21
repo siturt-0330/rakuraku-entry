@@ -92,6 +92,7 @@ export const FIELD_KEYS = {
   schoolInitial: k('education', '学校名の頭文字', '学校名の読みの最初の1文字（あ・か・さ…）を選ぶ欄'),
   schoolPrefecture: k('education', '学校の所在地', '在籍している学校の所在地の都道府県'),
   schoolOwnership: k('education', '設置区分', '在籍している学校の設置区分（国立・公立・私立）'),
+  schoolFacultyDepartment: k('education', '学校名・学部・学科', '大学名から学科までを続けて1つの欄に書く'),
   faculty: k('education', '学部', '学部・研究科'),
   department: k('education', '学科', '学科・専攻・コース'),
   fieldCategory: k('education', '学科系統', '学科・専攻の系統・分野'),
@@ -150,6 +151,7 @@ export const FIELD_KEYS = {
   desiredLocation3: k('preferences', '希望勤務地（第3）', '第3希望の勤務地'),
   desiredJob: k('preferences', '希望職種', '希望する職種・部署'),
   personalRequest: k('preferences', '本人希望欄', '本人希望記入欄・その他の希望'),
+  discoverySource: k('preferences', '知ったきっかけ', '企業・採用サイトを知ったきっかけ（マイナビ・Web 検索など）'),
 
   // 職歴（中途）
   currentCompany: k('career', '現在の勤務先', '現在または直近の勤務先の会社名'),

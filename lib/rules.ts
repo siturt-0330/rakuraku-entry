@@ -22,7 +22,7 @@ type Category =
   | 'highSchool' | 'admission' | 'educationHistory'
   | 'license' | 'toeic' | 'toefl' | 'eiken' | 'otherLanguage' | 'qualifications' | 'pcSkills'
   | 'club' | 'studyAbroad' | 'partTime' | 'hobbies' | 'specialSkills' | 'github' | 'portfolio'
-  | 'desiredLocation' | 'desiredJob' | 'personalRequest'
+  | 'desiredLocation' | 'desiredJob' | 'personalRequest' | 'discoverySource'
   | 'desiredSalary' | 'currentSalary' | 'availableDate' | 'employmentType' | 'workHistory' | 'currentJobType' | 'currentCompany'
   | 'roman' | 'birth' | 'gender' | 'postal' | 'phone' | 'prefecture' | 'city' | 'building' | 'address'
   | 'graduation' | 'department' | 'faculty' | 'school' | 'name';
@@ -79,8 +79,10 @@ const AUTOCOMPLETE: Record<string, FieldKey> = {
  */
 const TEXT_RULES: [Category, RegExp][] = [
   ['emailConfirm', /(メール|e-?mail|mail).*(確認|再入力|もう一度|confirm)|(確認|confirm).*(メール|e-?mail)/],
-  ['emailSub', /(予備|サブ|携帯|第2|2つ目|セカンド).{0,4}(メール|mail)|(メール|mail).{0,6}(予備|サブ|2)|(携帯|モバイル|スマホ|サブ|予備).{0,3}アドレス/],
+  ['emailSub', /(予備|サブ|携帯|第2|2つ目|セカンド|その他の?|他の|別の?).{0,4}(メール|mail)|(メール|mail).{0,6}(予備|サブ|2)|(携帯|モバイル|スマホ|サブ|予備).{0,3}アドレス/],
   ['email', /メール|e-?mail|mail/],
+  // 「DICを知ったきっかけ」「当社をどこで知りましたか」。選択肢の「学校の紹介」「就職セミナー」で学校・学歴と判定しない
+  ['discoverySource', /知った(きっかけ|経緯|理由|媒体|方法)|(きっかけ|経緯|媒体).{0,3}(で|を)?知|(どこ|何|なに|どちら)で.{0,4}知り|認知経路|知ったのは/],
   // 「キャンパス名が無い場合、最寄り駅『〇〇駅』と記載」のように駅の話が続くので、駅より先に見る
   ['campus', /キャンパス|campus/],
   ['relation', /続柄|間柄|ご関係/],
@@ -93,7 +95,8 @@ const TEXT_RULES: [Category, RegExp][] = [
   ['graduationStatus', /卒業区分|卒業状況|見込.{0,2}区分|新卒.{0,3}既卒|卒業見込.{0,4}(区分|有無)/],
   ['fieldCategory', /学科系統|専攻分野|系統/],
   // 「後期博士課程への進学年月」は課程ではなく年月
-  ['degree', /学位|課程(?!.{0,6}(年月|年度|時期))/],
+  // 「学士課程の大学名」は学校名
+  ['degree', /学位|課程(?!.{0,6}(年月|年度|時期))(?!の?(大学|学校|大学院)名?)/],
   ['researchTheme', /研究テーマ|研究内容|研究課題|卒業論文|卒論|卒業研究|修士論文|修論/],
   ['lab', /研究室|ゼミ|指導教員|指導教官|指導教授/],
   ['highSchool', /高校|高等学校/],
@@ -135,6 +138,8 @@ const TEXT_RULES: [Category, RegExp][] = [
   ['building', /建物|マンション|アパート|building|apartment/],
   ['address', /住所|番地|所在地|address/],
   ['graduation', /卒業|修了|graduat/],
+  // 「大学名（学部・学科を含む）」「大学名・学部・学科」は、学科より先に学校名として見る（中で続けて書く欄にする）
+  ['school', /(大学|学校)名.{0,3}[（(・、/／].{0,3}学部.{0,3}学科/],
   ['department', /学科|専攻|コース|department|major/],
   ['faculty', /学部|研究科|faculty/],
   ['schoolOwnership', /設置区分|設置者|国公私立|国・公・私立/],
@@ -298,6 +303,20 @@ function classifyField(d: FieldDescriptor): Classification {
       break;
     }
   }
+  // 「現住所」の大きな枠の中に「郵便番号」の小さな見出しとラベルのない欄が並ぶ（axol の Rapidus）。
+  // 外側の見出しが「住所」でも、2 つに分かれたラベルのない欄で、区切りの見出しが「郵便番号」なら郵便番号の欄
+  // （区切りの見出しは 1 つ前の欄の見出しのこともあるので、郵便番号の形の欄だけに限る）
+  if (cat === 'address' && conf === CONF.context && d.groupSize === 2 && !near.trim() && firstMatch(TEXT_RULES, stripModifiers(section)) === 'postal') {
+    cat = 'postal';
+  }
+  // 見出しが「氏名カナ（姓・名）」で、欄の前には「姓」「名」としか書いていない（e2r）。見出しのカナを使う
+  // （「氏名・フリガナ」のように 2 行をまとめた見出しは除く）
+  if (
+    cat === 'name' && !kana && /^(姓|名|氏|せい|めい|last|first)$/i.test(near.trim()) && KANA_WORD.test(ctx) &&
+    firstMatch(TEXT_RULES, stripModifiers(ctx)) === 'name' && !/(氏名|お名前|名前)\s*[・/／、とおよび及]+\s*(フリガナ|ふりがな|カナ|かな)/.test(ctx)
+  ) {
+    kana = true;
+  }
   if (!cat && d.kind === 'email') [cat, conf] = ['email', CONF.near];
   if (!cat && d.kind === 'tel') [cat, conf] = ['phone', CONF.near];
   if (!cat && kana) [cat, conf] = ['name', CONF.context];
@@ -350,6 +369,11 @@ function classifyField(d: FieldDescriptor): Classification {
   }
   // 緊急連絡先は氏名・続柄・電話番号しか登録していない。フリガナ・住所・メールなどに本人の情報を入れない
   if (emergency && !((cat === 'name' && !kana) || cat === 'relation' || (cat === 'phone' && d.groupSize !== 3))) return result(null, 0);
+  // 「英語表記で入力してください」の欄に、日本語の学校名・研究テーマなどを入れない（氏名はローマ字の判定に任せる）
+  const JAPANESE_TEXT = ['school', 'faculty', 'department', 'highSchool', 'researchTheme', 'lab', 'educationHistory', 'club', 'qualifications', 'address', 'city', 'building'];
+  if (JAPANESE_TEXT.includes(cat) && d.kind !== 'select' && d.kind !== 'radio' && /英語表記|英語で(ご?記入|ご?入力|記載)|英文で|in english/i.test(near)) return result(null, 0);
+  // 「研究内容の詳細をご記入ください（400文字以下）」に研究テーマの題名だけを入れない
+  if (cat === 'researchTheme' && d.kind === 'textarea' && has(/詳細|具体的/)) return result(null, 0);
   // 「中学校」「高等学校」の見出しの下の学校名・入学年月・卒業年月（i-webs など）。
   // 中学校はプロフィールにないので入れない。高校は高校の欄として扱う
   const schoolSection = /高校|高等学校/.test(section) ? 'high' : /中学/.test(section) ? 'junior' : null;
@@ -469,6 +493,8 @@ function classifyField(d: FieldDescriptor): Classification {
       // 高卒認定試験は高校を卒業していない人向けの質問なので触らない
       if (has(/認定試験|高認|大検/)) return result(null, 0);
       if (isYesNo(d)) return r(has(/卒業/) ? 'highSchoolGraduated' : 'highSchool', has(/卒業/) ? conf : 0);
+      // 「高校卒業に関して ［卒業済み／中退／高卒認定試験取得済み］」（axol の JASM）
+      if ((d.kind === 'radio' || d.kind === 'select') && d.options.some((o) => /^卒業(済|して)/.test(norm(o)))) return r('highSchoolGraduated');
       // 「出身高校 入学年月 [    ]年 [月▼]月」の年の文字欄も年月
       const dateLike = isDateLike(d, near) || d.kind === 'select' || /^[年月]/.test(d.suffix.trim()) || /年月/.test(ctx);
       // 「高校入学年月 [年▼]年 [月▼]月」のように、年と月が分かれた欄もある
@@ -481,6 +507,8 @@ function classifyField(d: FieldDescriptor): Classification {
       return r('highSchool');
     }
     case 'educationHistory':
+      // 「編入や留学、休学など、その他学歴について補足事項があれば」は学歴そのものではない
+      if (has(/補足|編入|休学|留学/)) return result(null, 0);
       if (d.kind === 'textarea') return r('educationHistory');
       if (d.kind === 'select' || d.kind === 'radio') return r('schoolType');
       // 履歴書形式の「学歴・職歴」の1行の欄には入れない（「最終学歴」「学校名」とはっきり書かれていれば学校名）
@@ -512,6 +540,8 @@ function classifyField(d: FieldDescriptor): Classification {
     case 'portfolio':
       return r('portfolioUrl');
     case 'school':
+      // 「大学名（学部・学科を含む）」「大学名・学部・学科」は 1 つの欄に続けて書く
+      if (!kana && has(/学部.{0,3}学科.{0,4}(を?含|まで|も)|(大学|学校)名.{0,3}[・、/／].{0,3}学部/)) return r('schoolFacultyDepartment');
       return r(kana ? 'schoolKana' : 'school');
     case 'faculty':
     case 'department':

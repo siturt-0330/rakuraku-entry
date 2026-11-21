@@ -261,6 +261,13 @@ export const PROFILE_PAGES: PageDef[] = [
             hint: '特に希望がなければ「貴社の規定に従います。」が一般的です',
             wide: true,
           },
+          {
+            key: 'discoverySource',
+            label: '当社を知ったきっかけ',
+            placeholder: 'マイナビ、Web検索、その他',
+            hint: '「〇〇を知ったきっかけ」の欄に入れます。読点で区切ると、選択肢にある最初のものを選びます',
+            wide: true,
+          },
         ],
       },
     ],

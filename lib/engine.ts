@@ -216,7 +216,9 @@ function applyConditions(fields: ScannedField[], classes: Classification[], prof
     const scope = norm(`${d.section} ${d.sectionNote ?? ''}`);
     const previousSchool =
       EDUCATION_KEY.test(c.key) &&
-      ((PREVIOUS_SCHOOL.test(`${own} ${scope}`) && (isGrad(profile) || MENTIONS_GRAD.test(`${own} ${scope}`))) ||
+      // 「学士課程の大学入学年月（※大学院の方は卒業大学の〜）」は、学部生には今の大学の欄（axol の JASM）
+      ((PREVIOUS_SCHOOL.test(`${own} ${scope}`) &&
+        (isGrad(profile) || (MENTIONS_GRAD.test(`${own} ${scope}`) && !/学士課程/.test(`${own} ${scope}`)))) ||
         (UNDERGRAD_ROW.test(norm(d.context)) && isGrad(profile)));
     const gradLabel = GRAD_LABEL.test(norm(d.context)) || GRAD_LABEL.test(norm(d.label));
     // 「大学院生以外の方は『なし』とご記載ください」のように、当てはまらない人の書き方が決まっている文字の欄

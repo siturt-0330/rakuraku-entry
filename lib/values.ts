@@ -165,9 +165,9 @@ const SCHOOL_TYPE_VARIANTS: Record<string, string[]> = {
 
 /** 学位。「修士（博士前期課程）」「博士（博士後期課程）」「学部」「専門職」の選択肢にも合わせる */
 const DEGREE_VARIANTS: Record<string, string[]> = {
-  学士: ['学士', '学士（学部）', '学部', '学部卒', '学部生'],
-  修士: ['修士', '修士課程', '修士（博士前期課程）', '博士前期課程', '博士前期'],
-  博士: ['博士', '博士課程', '博士（博士後期課程）', '博士後期課程', '博士後期'],
+  学士: ['学士', '学士（学部）', '学部', '学部卒', '学部生', 'BCH', 'Bachelor', 'BA', 'BS'],
+  修士: ['修士', '修士課程', '修士（博士前期課程）', '博士前期課程', '博士前期', 'MST', 'Master', 'MS', 'MA'],
+  博士: ['博士', '博士課程', '博士（博士後期課程）', '博士後期課程', '博士後期', 'PhD', 'Doctor'],
   専門職学位: ['専門職学位', '専門職', '専門職大学院'],
 };
 
@@ -424,6 +424,8 @@ function rawVariants(key: FieldKey, p: Profile, h: Hints, kind: FieldKind): stri
       return BUNRI_VARIANTS[p.bunri] ?? [p.bunri];
     case 'school':
       return [p.school];
+    case 'schoolFacultyDepartment':
+      return p.school ? [[p.school, p.faculty, p.department].filter(Boolean).join('')] : [];
     case 'schoolKana':
       return kanaForms(p.schoolKana, h.kana);
     case 'schoolInitial': {
@@ -456,7 +458,11 @@ function rawVariants(key: FieldKey, p: Profile, h: Hints, kind: FieldKind): stri
       // 学科系統が空なら、学科・学部の名前から推測する（サイトごとに選択肢の名前が違うので、言葉の部分一致で選ばせる）
       return guessFieldCategory(`${p.department} ${p.faculty}`);
     case 'degree':
-      return DEGREE_VARIANTS[p.degree] ?? [p.degree];
+    {
+      // 学位が空なら学校区分から（大学 → 学士、大学院 → 修士）
+      const degree = p.degree || (/大学院|修士/.test(p.schoolType) ? '修士' : /博士/.test(p.schoolType) ? '博士' : /^大学/.test(p.schoolType) ? '学士' : '');
+      return degree ? (DEGREE_VARIANTS[degree] ?? [degree]) : [];
+    }
     case 'admission':
       return ymForms(p.admission, h, kind);
     case 'admissionYear':
@@ -508,7 +514,7 @@ function rawVariants(key: FieldKey, p: Profile, h: Hints, kind: FieldKind): stri
     case 'highSchoolGraduationMonth':
       return ymPart(p.highSchoolGraduation, 'month', h);
     case 'highSchoolGraduated':
-      return p.highSchool || p.highSchoolGraduation ? ['はい', '卒業', '卒業している', 'yes'] : [];
+      return p.highSchool || p.highSchoolGraduation ? ['はい', '卒業済み', '卒業済', '卒業', '卒業している', 'yes'] : [];
     case 'highSchoolPrefecture':
       return [p.highSchoolPrefecture, p.highSchoolPrefecture === '北海道' ? '' : p.highSchoolPrefecture.replace(/[都府県]$/, '')];
     case 'educationHistory': {
@@ -581,6 +587,9 @@ function rawVariants(key: FieldKey, p: Profile, h: Hints, kind: FieldKind): stri
       return [p.desiredJob];
     case 'personalRequest':
       return [p.personalRequest];
+    // 「マイナビ、Web検索、その他」のように書いておき、選択肢にある最初のものを選ぶ
+    case 'discoverySource':
+      return p.discoverySource.split(/[、,，\n]/).map((s) => s.trim()).filter(Boolean);
 
     // 職歴（中途）
     case 'currentCompany':

@@ -116,6 +116,8 @@ export interface Profile {
   desiredLocations: string[];
   desiredJob: string;
   personalRequest: string;
+  /** 「当社を知ったきっかけ」に入れる答え。読点で区切った先頭から、選択肢にあるものを選ぶ */
+  discoverySource: string;
 
   // 職歴（中途）
   currentCompany: string;
