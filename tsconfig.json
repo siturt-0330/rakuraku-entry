@@ -8,7 +8,6 @@
     "**/node_modules",
     ".output",
     "web",
-    "worker",
-    "column-app"
+    "worker"
   ]
 }
