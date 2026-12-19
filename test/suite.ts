@@ -104,7 +104,7 @@ const PATTERNS: Record<string, Case[]> = Object.fromEntries(
 );
 
 /** ふだんの実行に含める組。ほかの組はまだ直していない失敗を含むので、?set= で指定したときだけ動かす */
-const READY = ['hints', 'nested', 'postal', 'radios', 'e2r', 'same', 'audit', 'axol'];
+const READY = ['hints', 'nested', 'postal', 'radios', 'e2r', 'same', 'audit', 'axol', 'iwebs', 'novel', 'asks', 'health', 'confuse', 'survey', 'target', 'degree'];
 
 async function main() {
   const stage = document.getElementById('stage')!;

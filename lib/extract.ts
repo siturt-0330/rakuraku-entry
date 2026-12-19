@@ -45,6 +45,8 @@ export interface FieldDescriptor {
   lead: string;
   /** 行見出し・dt・周辺のテキスト */
   context: string;
+  /** context が表・dl の行見出し。false なら周りの箱から拾った文字で、会社名・ページの題のこともある */
+  contextIsHeader?: boolean;
   /** 欄が属する区切りの見出し（「帰省先」「緊急連絡先」など） */
   section: string;
   /** 区切りの見出しと欄のあいだの注意書き（「・修士課程の方は「学部」時の情報を入力してください」など） */
@@ -247,12 +249,21 @@ export function questionAbove(el: HTMLElement): string {
   let node: Element | null = el;
   for (let depth = 0; node && depth < 6; depth++, node = node.parentElement) {
     if (/^(FORM|BODY)$/.test(node.tagName)) break;
-    const prev = node.previousElementSibling;
-    if (!prev) continue;
-    // 表の 1 つ前の行は別の項目（「※学位の選択は、大学院の方のみ対象です」の行の次の「頭文字」の行）
-    if (prev.tagName === 'TR' || prev.querySelector(VISIBLE_CONTROLS) || isControl(prev)) break;
-    const t = textOf(prev, 200);
-    if (t) parts.unshift(t);
+    // 設問の文が「対象の人（赤字）」「聞いていること」の 2 段に分かれていることがあるので、いちばん近い段だけ手前の兄弟を 3 つまで見る。
+    // 外側の段で広げると、区切りの見出しの注意書き（「博士課程の方は『大学院（博士）』を選択」）まで条件に読んでしまう
+    const limit = parts.length ? 1 : 3;
+    let prev = node.previousElementSibling;
+    let stop = false;
+    for (let n = 0; prev && n < limit; n++, prev = prev.previousElementSibling) {
+      // 表の 1 つ前の行は別の項目（「※学位の選択は、大学院の方のみ対象です」の行の次の「頭文字」の行）
+      if (prev.tagName === 'TR' || prev.querySelector(VISIBLE_CONTROLS) || isControl(prev)) {
+        stop = true;
+        break;
+      }
+      const t = textOf(prev, 200);
+      if (t) parts.unshift(t);
+    }
+    if (stop) break;
   }
   return parts.join(' ');
 }
@@ -433,8 +444,8 @@ function hasOtherFieldLabel(node: Element, el: HTMLElement): boolean {
   return false;
 }
 
-/** 「設問 8」「Q3」のような、番号だけで中身のわからない行見出し */
-const NUMBER_ONLY_HEADER = /^(設問|質問|問|q|question)\s*[\d０-９]+[.．:：]?$/i;
+/** 「設問 8」「Q3」「設問」のような、番号だけで中身のわからない行見出し */
+const NUMBER_ONLY_HEADER = /^(設問|質問|問|q|question)\s*[\d０-９]*[.．:：]?$/i;
 
 /**
  * アンケートで、欄より前に書かれた設問の文（「TOEICのスコアについて」「スコアはお持ちですか？」）。
@@ -713,6 +724,7 @@ function makeField(el: HTMLElement, kind: FieldKind): ScannedField {
       suffix: siblingText(el, 1, 10),
       lead: leadText(el),
       context: contextText(el),
+      contextIsHeader: !!structuralHeader(el),
       section: sectionText(el),
       sectionNote: sectionNoteText(el),
       placeholder: el.getAttribute('placeholder') ?? '',

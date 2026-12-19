@@ -1,9 +1,12 @@
+import { asksFor, hasEvidence, namesRival } from './asks';
 import { applyCombo, comboStill, comboText, restoreCombo } from './combo';
 import { describeForm, questionAbove, scanFields, type ScannedField } from './extract';
 import { FIELD_KEYS, isFieldKey, type FieldKey } from './fieldKeys';
 import { applyValue, hasUserValue, markTarget, restoreSnapshot, takeSnapshot, type Snapshot } from './fill';
+import { dropNotInProfile } from './guards';
+import { notForMe } from './target';
 import { Overlay, type BarLink } from './overlay';
-import { adjustForForm, classify, computeHints, type Classification } from './rules';
+import { adjustForForm, classify, computeHints, CONF, type Classification } from './rules';
 import type { FieldStatus, FrameStatus, Profile, RemoteAnswer, RemoteQuestion, Settings } from './types';
 import { kiseiIsSame, SAYS_NONE, valueVariants } from './values';
 import { norm } from './japanese';
@@ -16,6 +19,7 @@ interface Result {
   key: FieldKey | null;
   confidence: number;
   source: 'rule' | 'ai';
+  needsCheck?: boolean;
   status: FieldStatus;
   value: string;
   variants: string[];
@@ -29,6 +33,8 @@ const MAX_REMOTE_QUESTIONS = 60;
 const MIN_CONFIDENCE = 0.5;
 /** 連動するプルダウン（年→月→日）の選択肢が作られるのを待つ間隔 */
 const RETRY_DELAYS = [150, 300, 600];
+/** 年・月・日に分かれた日付の部分の項目名（admissionYear・birthEraYear など） */
+const DATE_PART = /(EraYear|Era|Year|Month|Day)$/;
 /** それでも選択肢が出てこないプルダウンが残っているときだけ、さらに待つ間隔（サーバーに聞いてから選択肢を作る遅いサイト） */
 const SLOW_RETRY_DELAYS = [1000, 1500];
 /** 入力したあと、新しく入力できるようになった欄を探すまでの待ち時間 */
@@ -85,6 +91,18 @@ const MISSING_ALIAS: Partial<Record<FieldKey, FieldKey>> = {
 };
 
 /**
+ * ルールは単語で候補を出すだけ。見出しがその項目そのものを聞いている欄（asks.ts）だけ残す。
+ * 外した欄は「分からない欄」として Sophon に聞く。
+ */
+function keepOnlyAsked(fields: ScannedField[], classes: Classification[]) {
+  fields.forEach((f, i) => {
+    const c = classes[i]!;
+    const byMarkup = c.confidence === CONF.attr || c.confidence === CONF.autocomplete;
+    if (c.key && asksFor(f.desc, c.key, byMarkup) !== 'yes') classes[i] = { key: null, confidence: 0, source: c.source, dropped: c.key };
+  });
+}
+
+/**
  * 「現住所と同じ場合はチェック（チェックしたら休暇中住所は入力しない）」という形式に合わせる。
  * 帰省先が現住所と同じなら、チェックを入れて同じフォームの帰省先の欄には何も入れない。
  */
@@ -99,6 +117,10 @@ function skipKiseiWhenSame(fields: ScannedField[], classes: Classification[], pr
       classes[i] = { key: null, confidence: 0, source: 'rule' };
     }
   });
+}
+
+function statusFor(r: Result, threshold: number): 'ok' | 'warn' {
+  return !r.needsCheck && r.confidence >= threshold ? 'ok' : 'warn';
 }
 
 /** 入れたプルダウンの選択が、今も残っているか */
@@ -162,7 +184,7 @@ const CONDITIONS: [RegExp, (p: Profile, text: string) => boolean][] = [
   [/(修士(課程)?|博士前期(課程)?)(に)?(在籍|在学)?(している|中)?の?(方|者|生)?(のみ|だけ|に限り)(?![・、]?博士)/, (p) => p.schoolType === '大学院（修士）'],
   // 大学院生だけ。「院生の方のみこちらを」「大学院（修士・博士）の方のみ」「大学院に在籍している方は記入」「『最終学歴』で「大学院（修士）」を選択された方は」
   [
-    /(大学院|院生).{0,12}(の方|方|者|生)(のみ|だけ|に限り)|修士.{0,4}博士.{0,4}(の方|方|者|生)?(のみ|だけ|に限り)|院生.{0,3}のみ|大学院に(所属|在籍|在学)|(大学院生|院生)の方は.{0,2}(ご)?(記入|入力|回答)|大学院.{0,24}(選択さ?れ?た|選ばれた)方/,
+    /(大学院|院生).{0,12}(の方|方|者|生)(のみ|だけ|に限り)|修士.{0,4}博士.{0,4}(の方|方|者|生)?(のみ|だけ|に限り)|院生.{0,3}のみ|大学院に(所属|在籍|在学)|(大学院生|院生)の方は.{0,2}(ご)?(記入|入力|回答)(?!(は)?不要|の必要)|大学院.{0,24}(選択さ?れ?た|選ばれた)方/,
     (p, text) => isGrad(p) || ALSO_UNDERGRAD.test(text),
   ],
   // 学部生だけ
@@ -179,6 +201,8 @@ const CONDITIONS: [RegExp, (p: Profile, text: string) => boolean][] = [
   // 進学予定の大学院はプロフィールにない（「大学院進学予定［あり／なし］」「進学予定の大学院名」）
   // 「高校卒業後の進学先」は今の大学なので含めない
   [/進学(予定|希望)|(大学院|院).{0,6}進学先|進学先.{0,6}(大学院|研究科)/, NOT_IN_PROFILE],
+  // 「日本国外の大学・大学院に在籍している方にお伺いします」。プロフィールの学校は国内の学校として扱う
+  [/(日本国外|国外|海外|外国)の?(大学|大学院|学校|教育機関).{0,16}(在籍|在学|通って|卒業)/, (p) => /海外|外国/.test(p.schoolType ?? '')],
   [/留学.{0,12}(の方|方|者)のみ/, (p) => !!p.studyAbroad && !SAYS_NONE.test(p.studyAbroad.normalize('NFKC'))],
 ];
 
@@ -186,13 +210,46 @@ const CONDITIONS: [RegExp, (p: Profile, text: string) => boolean][] = [
  * 大学院生の「学部のときの学校」の欄。プロフィールには今の学校しかないので入れない。
  * 「出身大学」はふつう今の大学のことだが、大学院生の人や、大学院の話が出てくる区切り（「院生の方のみ」「修士課程の方は『学部』時の情報を」）の中では学部の大学
  */
-const PREVIOUS_SCHOOL = /出身大学(?!院)|出身学部|学部.{0,2}(時|時代|在籍時|卒業時)|学士課程|学部の(情報|学校)/;
+const PREVIOUS_SCHOOL = /出身大学(?!院)|出身学部|学部.{0,2}(時|時代|在籍時|卒業時)|学士課程|学部の(情報|学校)|卒業(さ?れた|した)大学(?!院)/;
+
+/** text の from から len 文字の部分を含む文（「。」で区切る） */
+function sentenceAround(text: string, from: number, len: number): string {
+  const end = text.indexOf('。', from + len);
+  return text.slice(text.lastIndexOf('。', from) + 1, end < 0 ? text.length : end);
+}
 const MENTIONS_GRAD = /院生|大学院|修士|博士/;
 const EDUCATION_KEY = /^(school|faculty|department|fieldCategory|degree|admission|graduation|lab|advisor|researchTheme|bunri)/;
 /** 欄の見出しが「大学院の〜」「大学院名」（大学院生だけの欄）。「大学・大学院名」「大学（院）」は含めない */
 const GRAD_LABEL = /^[◆■●▲※*＊\s]*大学院(?!生)(の|名|での|研究科|専攻|[／/])/;
+/**
+ * 欄の見出しが名指しする課程（「修士入学」「博士課程の卒業年月」「博士後期課程修了」）。
+ * 「学部・修士」「大学・大学院」のように並べたものは、どの課程の人にも当てはまるので除く
+ */
+const COURSE_HEAD = /(?<![・／/、]|学部|学士)(博士後期|博士前期|修士|博士)(?![・／/、]|学部|学士)(?:課程)?(?:の|での|時の?)?(?:入学|卒業|修了|入卒|在籍|学校|大学|研究科|専攻|学位|論文|研究)/;
+function inCourse(course: string, p: Profile): boolean {
+  return /^(修士|博士前期)$/.test(course) ? p.schoolType === '大学院（修士）' : p.schoolType === '大学院（博士）';
+}
 /** 行見出しが「大学」「学部」で列見出しもある表の行（「大学 学校名」）。大学院生にとっては学部のときの学校 */
 const UNDERGRAD_ROW = /^[◆■●▲※*＊\s]*(大学|学部|学士)[／/]/;
+
+/** 「その他経歴（海外居住、編入、専門学校通学等）」の帯。編入した学校・海外の経歴はプロフィールにない（i-webs のサントリー） */
+const OTHER_CAREER = /その他の?(経歴|学歴).{0,20}(編入|海外|専門学校|留学)/;
+const SCHOOL_HISTORY_KEY = /^(school|faculty|department|degree|admission|graduation|educationHistory)/;
+/** 見出しのセルが「(1)」「2」のような番号だけか、空 */
+const NUMBER_ONLY = /^[◆■●\s]*([(（]?\d+[)）]?)?\s*$/;
+/**
+ * 課外活動を 1 件ずつ書く欄の見出し。長い帯は区切りに読まれず、1 つ前の帯（「ゼミ・研究室」）の欄に見えてしまうので、
+ * 欄自身の見出しで見分ける
+ */
+const ACTIVITY_LABEL = /^[◆■●\s]*(活動内容|役割|開始時期|終了時期)/;
+const ACTIVITY_TITLE = /^[◆■●\s]*活動内容/;
+const ACTIVITY_NOT_EDUCATION = /^[◆■●\s]*(活動内容|役割)/;
+
+/** 欄自身の見出しの候補（ラベル・手前の文字・行見出し・セルの書き出し） */
+function ownHeadings({ desc, elements }: ScannedField): string[] {
+  const cell = elements[0]!.closest('td, dd')?.textContent?.trim().slice(0, 20) ?? '';
+  return [desc.label, desc.prefix, desc.lead, desc.context, cell].map(norm);
+}
 
 /** 卒業年月の欄が、直前のどの欄（高校・在籍校・条件付きで飛ばした欄）に続くものかを見る範囲 */
 const OWNER_DISTANCE = 3;
@@ -203,10 +260,27 @@ const OWNER_DISTANCE = 3;
  */
 function applyConditions(fields: ScannedField[], classes: Classification[], profile: Profile) {
   let owner: { kind: 'current' | 'high' | 'skip'; index: number } = { kind: 'current', index: -Infinity };
+  const headings = fields.map(ownHeadings);
+  // 「活動内容」が何件も並ぶ表。プロフィールの部活・アルバイトは 1 つずつで、どの行に当たるか決められない
+  const activityList = headings.filter((h) => h.some((t) => ACTIVITY_TITLE.test(t))).length >= 2;
   fields.forEach((f, i) => {
     const c = classes[i]!;
-    if (!c.key) return;
+    if (!c.key) {
+      // 見出しで外した学校の欄（「語学学校名」）のすぐ後ろの卒業年月は、その学校のもの
+      if (c.dropped && /^(school|faculty|department|highSchool)$/.test(c.dropped)) owner = { kind: 'skip', index: i };
+      return;
+    }
     const d = f.desc;
+    // プロフィールにない経歴の欄。Sophon が学校名・ゼミ名などと答えても入れない
+    const otherCareer = OTHER_CAREER.test(norm(d.section)) && (SCHOOL_HISTORY_KEY.test(c.key) || NUMBER_ONLY.test(norm(d.context)));
+    const activity =
+      (activityList && headings[i]!.some((t) => ACTIVITY_LABEL.test(t))) ||
+      (EDUCATION_KEY.test(c.key) && headings[i]!.some((t) => ACTIVITY_NOT_EDUCATION.test(t)));
+    if (otherCareer || activity) {
+      classes[i] = { key: null, confidence: 0, source: c.source };
+      owner = { kind: 'skip', index: i };
+      return;
+    }
     // 条件の注意書きは、欄と同じセルの中（欄の上の説明文）にあることも多い
     const cell = f.elements[0]!.closest('td, dd')?.textContent?.slice(0, 200) ?? '';
     // アンケートの設問の帯（欄の箱のすぐ上の長い文）にも条件や「なし」の指示が書かれる
@@ -223,10 +297,19 @@ function applyConditions(fields: ScannedField[], classes: Classification[], prof
     const gradLabel = GRAD_LABEL.test(norm(d.context)) || GRAD_LABEL.test(norm(d.label));
     // 「大学院生以外の方は『なし』とご記載ください」のように、当てはまらない人の書き方が決まっている文字の欄
     const writeNone = /^(text|textarea)$/.test(d.kind) && SAYS_WRITE_NONE.test(text) ? 'なし' : undefined;
-    const failed = CONDITIONS.filter(([re, ok]) => re.test(text) && !ok(profile, text));
-    if (previousSchool || (gradLabel && !isGrad(profile)) || failed.length) {
+    // 条件は、条件が書かれた文の中だけで読む（「大学院の方に〜。卒業された大学・学部・学科名を」の「学部・」を学部生も対象と読まない）
+    const failed = CONDITIONS.filter(([re, ok]) => {
+      const m = re.exec(text);
+      return !!m && !ok(profile, sentenceAround(text, m.index, m[0].length));
+    });
+    // 「理系の方にお伺いします」「文系の方は回答不要」のように答える人が決まっていて、本人が当てはまらない
+    const notMine = notForMe(text, profile);
+    // 「修士入学（年月）」「博士課程の卒業年月」のように課程を名指しした欄で、本人がその課程にいない（Rapidus）
+    const course = EDUCATION_KEY.test(c.key) ? COURSE_HEAD.exec(own)?.[1] : undefined;
+    const otherCourse = !!course && !inCourse(course, profile);
+    if (previousSchool || (gradLabel && !isGrad(profile)) || failed.length || notMine || otherCourse) {
       // 「なし」と書くのは、条件に当てはまらない人のときだけ。プロフィールにない情報（学部のときの学校・編入した学校）は空のまま
-      const notEligible = (gradLabel && !isGrad(profile)) || failed.some(([, ok]) => ok !== NOT_IN_PROFILE);
+      const notEligible = (gradLabel && !isGrad(profile)) || notMine || otherCourse || failed.some(([, ok]) => ok !== NOT_IN_PROFILE);
       classes[i] = writeNone && notEligible && !previousSchool ? { ...c, literal: writeNone } : { key: null, confidence: 0, source: c.source };
       owner = { kind: 'skip', index: i };
       return;
@@ -298,6 +381,7 @@ export class FormFiller {
       fields,
       fields.map((f) => classify(f.desc)),
     );
+    keepOnlyAsked(fields, classes);
 
     let aiError: string | undefined;
     if (classifyRemote) {
@@ -307,6 +391,7 @@ export class FormFiller {
         aiError = e instanceof Error ? e.message : String(e);
       }
     }
+    dropNotInProfile(fields, classes);
     skipKiseiWhenSame(fields, classes, profile);
     applyConditions(fields, classes, profile);
 
@@ -318,6 +403,7 @@ export class FormFiller {
     await this.retryDependentSelects(settings.threshold);
     await this.fillNewlyAvailable(profile, settings);
     await this.reapplyOverwritten(settings.threshold);
+    this.dropHalfDates();
 
     this.render();
     return { ...this.status(), aiError };
@@ -325,7 +411,7 @@ export class FormFiller {
 
   private fillField(field: ScannedField, c: Classification, profile: Profile, settings: Settings): Result {
     const { key, confidence, source } = c;
-    const result: Result = { field, key, confidence, source, status: 'skip', value: '', variants: [], noData: false };
+    const result: Result = { field, key, confidence, source, needsCheck: c.needsCheck, status: 'skip', value: '', variants: [], noData: false };
     if (!key || confidence < MIN_CONFIDENCE || hasUserValue(field)) return result;
 
     result.variants = c.literal ? [c.literal] : valueVariants(key, profile, computeHints(field.desc), field.desc.kind, field.desc.options);
@@ -383,7 +469,7 @@ export class FormFiller {
       }
       if (applied == null) continue;
       r.value = applied;
-      r.status = r.confidence >= threshold ? 'ok' : 'warn';
+      r.status = statusFor(r, threshold);
     }
   }
 
@@ -414,10 +500,41 @@ export class FormFiller {
       const freshIndexes = fields.map((f, i) => (f.elements.some((e) => known.has(e)) ? -1 : i)).filter((i) => i >= 0);
       if (!freshIndexes.length) return;
       const classes = adjustForForm(fields, fields.map((f) => classify(f.desc)));
+      keepOnlyAsked(fields, classes);
+      dropNotInProfile(fields, classes);
       skipKiseiWhenSame(fields, classes, profile);
       applyConditions(fields, classes, profile);
       for (const i of freshIndexes) this.results.push(this.fillField(fields[i]!, classes[i]!, profile, settings));
       await this.fillCombos(settings.threshold);
+    }
+  }
+
+  /**
+   * 年・月・日に分かれた日付で、どれかが入らなかったら（年の選択肢に合う年がないなど）、入れたほかの部分も戻す。
+   * 「-- 年 04 月」のような半分だけの日付は、サイトで「日付が不正です」になる（Rapidus）
+   */
+  private dropHalfDates() {
+    const base = (r: Result) => (r.key && DATE_PART.test(r.key) ? r.key.replace(DATE_PART, '') : null);
+    const failed = (r: Result) => r.status === 'empty' && !r.noData && r.variants.length > 0;
+    const filled = (r: Result) => (r.status === 'ok' || r.status === 'warn') && !r.field.combo;
+    for (let i = 0; i < this.results.length; ) {
+      const b = base(this.results[i]!);
+      let j = i + 1;
+      // 並んだ同じ日付の部分（「入学年」「入学月」）を 1 組にする。同じ部分が 2 度出たら別の日付
+      const parts = new Set([this.results[i]!.key]);
+      while (b && j < this.results.length && base(this.results[j]!) === b && !parts.has(this.results[j]!.key)) parts.add(this.results[j++]!.key);
+      const group = this.results.slice(i, j);
+      if (group.length > 1 && group.some(failed)) {
+        for (const r of group.filter(filled)) {
+          const snap = this.snapshots.get(r.field);
+          if (!snap) continue;
+          restoreSnapshot(r.field, snap);
+          this.snapshots.delete(r.field);
+          r.status = 'empty';
+          r.value = '';
+        }
+      }
+      i = j;
     }
   }
 
@@ -432,7 +549,7 @@ export class FormFiller {
     const el = result.field.elements[0];
     const typed = (el instanceof HTMLInputElement && !/^(radio|checkbox|file)$/.test(el.type)) || el instanceof HTMLTextAreaElement;
     result.value = typed && el.value ? el.value : applied;
-    result.status = result.confidence >= threshold ? 'ok' : 'warn';
+    result.status = statusFor(result, threshold);
     return true;
   }
 
@@ -467,10 +584,12 @@ export class FormFiller {
   ) {
     // 「090」「1234」「5678」のように分かれた欄の何番目かは、並びから決めたもので確か。
     // AI に聞くと「電話番号（まとめて）」と答えることがあり、3 つ目にだけ全部が入ってしまう（Speee）ので聞かない
-    const splitPart = (i: number) => fields[i]!.desc.groupSize > 1 && /\d$/.test(classes[i]!.key ?? '');
+    const splitPart = (i: number) => fields[i]!.desc.groupSize > 1 && /\d$/.test(classes[i]!.key ?? classes[i]!.dropped ?? '');
     const targets = fields
       .map((f, i) => ({ f, i }))
       .filter(({ i }) => (!classes[i]!.key || classes[i]!.confidence < threshold) && !splitPart(i))
+      // 聞ける数に上限があるので、候補はあったが見出しで外した欄から聞く
+      .sort((a, b) => Number(!!classes[b.i]!.dropped) - Number(!!classes[a.i]!.dropped))
       .slice(0, MAX_REMOTE_QUESTIONS);
     if (!targets.length) return;
 
@@ -478,7 +597,7 @@ export class FormFiller {
       describeForm(fields),
       targets.map(({ f }) => ({
         name: f.desc.id,
-        instructions: `入力欄 [${f.desc.id}] には、どのプロフィール項目を入力すべきですか？`,
+        instructions: `入力欄 [${f.desc.id}] には、どのプロフィール項目を入力すべきですか？見出しが最終的に聞いているものが項目そのものと一致するときだけ選び、本人以外の人・施設・会社の情報や、項目に関連する別のこと（機種・理由・費用・人数など）を聞いているなら none を選んでください。`,
       })),
     );
     const byName = new Map(answers.map((a) => [a.name, a]));
@@ -488,7 +607,14 @@ export class FormFiller {
       if (a.choice === 'none') {
         if (a.confidence >= 0.8) classes[i] = { key: null, confidence: a.confidence, source: 'ai' };
       } else if (isFieldKey(a.choice) && a.confidence > classes[i]!.confidence) {
-        classes[i] = { key: a.choice, confidence: a.confidence, source: 'ai' };
+        const asks = asksFor(f.desc, a.choice);
+        // 別のものを聞いている欄には、Sophon の答えでも入れない。
+        // 「TOEFL 点数」に toeic のような似た項目の取り違えなら、ルールの答えのままにする
+        if (asks === 'no' || namesRival(f.desc, a.choice)) continue;
+        // ルールと違う答えは、欄にその項目を指す手がかりがあるときだけ
+        if (a.choice !== classes[i]!.key && !hasEvidence(f.desc, a.choice)) continue;
+        // 知らない言葉が前に付いた欄（「〇〇の住所」）は、確信度が高くても「確認」を付ける
+        classes[i] = { key: a.choice, confidence: a.confidence, source: 'ai', needsCheck: asks === 'maybe' };
       }
     }
   }
@@ -503,6 +629,7 @@ export class FormFiller {
         r.value = applied;
         r.status = 'ok';
         r.confidence = 1;
+        r.needsCheck = false;
       }
       this.render();
     }

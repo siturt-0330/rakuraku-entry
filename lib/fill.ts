@@ -67,7 +67,13 @@ export function hasUserValue(field: ScannedField): boolean {
     return el.selectedIndex >= 0 && el.selectedIndex !== initial && el.value !== '';
   }
   if (el instanceof HTMLInputElement && el.type === 'file') return (el.files?.length ?? 0) > 0;
-  if (el instanceof HTMLInputElement && (el.type === 'radio' || el.type === 'checkbox')) return false;
+  // 最初の状態から変わっていれば人が選んだもの（選んだ・はずした）なので変えない。
+  // 最初から選ばれているものは、サイトの仮の初期値のこともあるので人の入力とみなさない（select と同じ）
+  if (el instanceof HTMLInputElement && (el.type === 'radio' || el.type === 'checkbox')) {
+    const boxes = field.elements as HTMLInputElement[];
+    if (el.type === 'checkbox') return el.checked !== el.defaultChecked;
+    return boxes.some((box) => box.checked && !box.defaultChecked);
+  }
   if (el instanceof HTMLInputElement) return el.value.trim() !== '';
   if (el instanceof HTMLTextAreaElement) return el.value.trim() !== '';
   return false;

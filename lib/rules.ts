@@ -2,12 +2,17 @@ import { isSameAsCurrent, KISEI_WORDS, sameDiffOptions, type FieldDescriptor, ty
 import type { FieldKey } from './fieldKeys';
 import type { Hints } from './types';
 import { hasFullDigit, hasHalfKana, hasHiragana, norm } from './japanese';
+import { stripTargets } from './target';
 import { yesNoOptions } from './values';
 
 export interface Classification {
   key: FieldKey | null;
   confidence: number;
   source: 'rule' | 'ai';
+  /** 単語からは候補に挙がったが、見出しが別のものを聞いているので入れなかった項目（engine の keepOnlyAsked が付ける） */
+  dropped?: FieldKey;
+  /** 確信度の設定によらず「確認」を付ける（知らない言葉が前に付いた見出しに、Sophon の答えで入れた欄） */
+  needsCheck?: boolean;
   /**
    * 「（大学院生以外の方は『なし』とご記載ください）」の欄に入れる「なし」。
    * literal は条件に合わない人に必ず入れる値、ifEmpty はプロフィールの値が空のときに入れる値（engine の applyConditions が付ける）
@@ -27,7 +32,7 @@ type Category =
   | 'roman' | 'birth' | 'gender' | 'postal' | 'phone' | 'prefecture' | 'city' | 'building' | 'address'
   | 'graduation' | 'department' | 'faculty' | 'school' | 'name';
 
-const CONF = { autocomplete: 0.98, near: 0.95, context: 0.9, position: 0.9, section: 0.85, attr: 0.8 } as const;
+export const CONF = { autocomplete: 0.98, near: 0.95, context: 0.9, position: 0.9, section: 0.85, attr: 0.8 } as const;
 
 const PREFECTURE_RE = /^(北海道|(東京)都|(京都|大阪)府|.{2,3}県)$/;
 
@@ -47,6 +52,14 @@ function optionCategory(d: FieldDescriptor): Category | null {
   }
   if (opts.some((o) => /文系/.test(o)) && opts.some((o) => /理系/.test(o))) return 'bunri';
   if (opts.some((o) => /^国立/.test(o)) && opts.some((o) => /^私立/.test(o))) return 'schoolOwnership';
+  // 「卒業（修了）／卒業（修了）見込み」は卒業区分（i-webs のサントリーは月の欄の右にある）。高校・中学の卒業区分は別
+  if (
+    opts.some((o) => /^(卒業|修了)(\((卒業|修了)\))?見込み?$/.test(o)) &&
+    opts.some((o) => /^(卒業|修了)(\((卒業|修了)\))?(済み?)?$/.test(o)) &&
+    !/高校|高等学校|中学/.test(`${d.label} ${d.prefix} ${d.context}`)
+  ) {
+    return 'graduationStatus';
+  }
   if (opts.some((o) => /^男(性)?$/.test(o)) && opts.some((o) => /^女(性)?$/.test(o))) return 'gender';
   return null;
 }
@@ -89,8 +102,8 @@ const TEXT_RULES: [Category, RegExp][] = [
   ['station', /最寄|沿線|路線|駅/],
   ['age', /年齢|^age$/],
   ['nationality', /国籍|nationality/],
-  // 「最終学歴となる大学の入学年月」は入学年月
-  ['schoolType', /学校区分|学校種別|学校の種類|学校種類|在籍区分|学歴区分|最終学歴(?!とな|であ|.{0,3}(学校名|卒業|入学|年月))/],
+  // 「最終学歴となる大学の入学年月」「入学（最終学歴）」「最終学歴入卒年」は入学・卒業の年月
+  ['schoolType', /学校区分|学校種別|学校の種類|学校種類|在籍区分|学歴区分|(?<!(入学|卒業|修了)\s*[(（]\s*)最終学歴(?!とな|であ|.{0,3}(学校名|卒業|入学|入卒|年月))/],
   ['bunri', /文理|文系.{0,3}理系/],
   ['graduationStatus', /卒業区分|卒業状況|見込.{0,2}区分|新卒.{0,3}既卒|卒業見込.{0,4}(区分|有無)/],
   ['fieldCategory', /学科系統|専攻分野|系統/],
@@ -102,7 +115,8 @@ const TEXT_RULES: [Category, RegExp][] = [
   ['highSchool', /高校|高等学校/],
   // 「入学年月」の「学年」は学年ではない
   ['grade', /(?<!入)学年(?!度|月)|回生/],
-  ['admission', /入学|進学(年月|時期)/],
+  // 「入卒年」は入学と卒業の年月。どちらかは欄のすぐ手前の見出し（lead）で決まる
+  ['admission', /入学|入卒|進学(年月|時期)/],
   ['educationHistory', /(?<!最終)学歴/],
   ['license', /運転免許|自動車免許|普通免許|車の免許/],
   ['toeic', /toeic/],
@@ -195,6 +209,9 @@ const OTHER_PERSON = /紹介者|推薦者|保護者|親権者|世帯主|担当�
 const OTHER_PERSON_SECTION = /紹介者|推薦者|保護者|親権者|世帯主|配偶者|父|母(?!校|国)|兄弟|姉妹|ご両親|家族|保証人/;
 const PERSONAL_CATEGORIES = new Set<string>(['name', 'roman', 'phone', 'email', 'emailSub', 'emailConfirm', 'birth', 'address', 'postal', 'prefecture', 'city', 'building', 'age']);
 
+/** 1 人に 1 つの値しかない項目（番号つきの行に繰り返して入れない） */
+const SINGLE_VALUE = new Set<string>(['name', 'roman', 'school', 'faculty', 'department', 'lab', 'address', 'email', 'phone', 'birth']);
+
 const KANA_TEXT = /フリガナ|ふりがな|よみがな|ひらがな|平仮名|カナ|かな|kana|furigana/g;
 const KANA_ATTR = /kana|furi|yomi/;
 const KANA_WORD = /フリガナ|ふりがな|よみがな|ひらがな|平仮名|カナ|かな|kana|furigana|^セイ(?![ァ-ヶ])|^メイ(?![ァ-ヶ])/;
@@ -239,9 +256,10 @@ export function classify(d: FieldDescriptor): Classification {
 
 function classifyField(d: FieldDescriptor): Classification {
   const nearRaw = [d.label, d.prefix, d.placeholder].join(' ');
-  const near = norm(nearRaw);
-  const ctx = norm(d.context);
-  const section = norm(d.section);
+  // 「大学院生の方にお伺いします」のような答える人の指定は、聞いているものではない（大学院生 → 学校名と読まない）
+  const near = stripTargets(norm(nearRaw));
+  const ctx = stripTargets(norm(d.context));
+  const section = stripTargets(norm(d.section));
   const attrs = norm(`${d.name} ${d.htmlId}`);
   const result = (key: FieldKey | null, c: number): Classification => ({ key, confidence: key ? c : 0, source: 'rule' });
 
@@ -287,7 +305,7 @@ function classifyField(d: FieldDescriptor): Classification {
   let kana = false;
   // 行見出しがあるとき、欄の前の「※博士課程の方のみ」「大学院生の方は研究科名も記入してください」のような注意書きは
   // 欄の名前ではない（「課程」「研究科」「学部生」で学位・学部と判定しない）
-  const sentence = /(のみ|だけ|ください|下さい|です|ます|。)s*$/;
+  const sentence = /(のみ|だけ|ください|下さい|です|ます|。)\s*$/;
   const nearForCategory = ctx && sentence.test(d.prefix) ? norm([d.label, d.placeholder].join(' ')) : near;
   for (const [text, c, rules, isAttr] of [
     [nearForCategory, CONF.near, TEXT_RULES, false],
@@ -301,6 +319,16 @@ function classifyField(d: FieldDescriptor): Classification {
     if (cat) {
       conf = c;
       break;
+    }
+  }
+  // 区切りの見出しだけで決めた欄のうち、区切りが別の質問に変わっているもの（1 つ前の帯の引きずり）
+  if (cat && conf === CONF.section && SINGLE_VALUE.has(cat)) {
+    // 見出しのセルが「(1)」「(2)」や「項目｜内容｜備考」なら、1 つしかない氏名・住所・学校名などの欄ではない
+    if (/^([(（]?\d+[)）]|項目|内容|備考|メモ)$/.test(ctx)) return result(null, 0);
+    // 区切りと欄のあいだに、その項目の話が出てこない長い質問文がある
+    const note = norm(`${d.sectionNote ?? ''} ${near} ${ctx}`);
+    if (note.length > 40 && /教えて|お答え|ですか|でしょうか/.test(note) && firstMatch(TEXT_RULES, stripModifiers(note)) !== cat) {
+      return result(null, 0);
     }
   }
   // 「現住所」の大きな枠の中に「郵便番号」の小さな見出しとラベルのない欄が並ぶ（axol の Rapidus）。
@@ -520,6 +548,8 @@ function classifyField(d: FieldDescriptor): Classification {
     case 'lab':
       // 「指導教官の職位」「指導教員の役職」は教授・准教授などを選ぶ欄
       if (has(/職位|役職|肩書|職名/) && has(/教員|教官|教授|先生/)) return r('advisorTitle');
+      // 「ゼミ・研究室について」の帯の下の「◆テーマ」は、ゼミ名ではなく研究テーマ
+      if ([d.label, d.context].some((t) => /^[◆■●*※\s]*テーマ\s*$/.test(norm(t)))) return r('researchTheme');
       return r(has(/教員|教官|教授|先生/) ? 'advisor' : 'lab');
     case 'license':
       return r(isDateLike(d, near) ? 'driverLicenseDate' : 'driverLicense');

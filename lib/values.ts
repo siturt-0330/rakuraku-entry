@@ -480,13 +480,13 @@ function rawVariants(key: FieldKey, p: Profile, h: Hints, kind: FieldKind): stri
       return ymPart(p.graduation, 'month', h);
     case 'graduationStatus':
       if (p.graduationStatus === 'expected') return ['卒業見込み', '卒業見込', '見込み', '見込', '卒業予定', '新卒', '予定'];
-      if (p.graduationStatus === 'graduated') return ['卒業', '既卒', '卒業済み'];
+      if (p.graduationStatus === 'graduated') return ['卒業', '卒業（修了）', '既卒', '卒業済み'];
       return [];
     case 'lab':
       return [p.lab];
     case 'campus': {
       // 「キャンパス名のみ（キャンパスの文言は不要）」が多いので、付けない形を先にする
-      const bare = p.campus.replace(/s*キャンパス$/, '').trim();
+      const bare = p.campus.replace(/\s*キャンパス$/, '').trim();
       return bare ? [bare, `${bare}キャンパス`] : [];
     }
     case 'advisor':
